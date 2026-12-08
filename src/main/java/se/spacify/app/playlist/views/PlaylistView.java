@@ -3,6 +3,7 @@
 import se.spacify.app.music.controls.MusicTable;
 import se.spacify.app.music.views.AbstractMusicListView;
 import se.spacify.app.playlist.PlaylistEvents;
+import se.spacify.cache.EntityRegistry;
 import se.spacify.app.playlist.service.PlaylistItem;
 import se.spacify.app.playlist.service.PlaylistService;
 import se.spacify.controls.ToolBar;
@@ -18,7 +19,9 @@ import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Shows a single playlist (navigated via {@code spacify:playlist:<uuid>}): its
@@ -35,12 +38,47 @@ public class PlaylistView extends AbstractMusicListView {
     private final List<Playable> items = new ArrayList<>();
     private String currentId;
     private final Runnable onPlaylistsChanged = this::onExternalChange;
+    private final Runnable onEntitiesChanged = this::onEntitiesChanged;
+    /** URIs shown without details, waiting for the entity registry to resolve them. */
+    private final Set<String> awaiting = new HashSet<>();
 
     public PlaylistView(ViewStack viewStack) {
         super(viewStack);
         PlaylistEvents.addListener(onPlaylistsChanged);
         musicTable.setReorderHandler(this::reorder);
         musicTable.setAddHandler(this::addDropped);
+        // Cut / copy / paste at URI level (Ctrl+X/C/V and the row context menu), and
+        // multi-row selection so several entries can be moved or copied at once.
+        musicTable.setMultiSelect(true);
+        musicTable.setPasteHandler(this::paste);
+        musicTable.setCutHandler(this::cutRows);
+        // Pasted/dropped URIs are described lazily; refresh once the registry learns more.
+        EntityRegistry.get().addListener(onEntitiesChanged);
+    }
+
+    /** Insert clipboard entries starting at {@code index}. */
+    private void paste(List<PlayableRef> refs, int index) {
+        for (int i = 0; i < refs.size(); i++) addDropped(refs.get(i), false, index + i);
+    }
+
+    /** Remove the cut rows (highest index first so earlier indices stay valid). */
+    private void cutRows(int[] rows) {
+        PlaylistService svc = ownerOf(currentId);
+        if (svc == null || !svc.isEditable()) return;
+        try {
+            for (int i = rows.length - 1; i >= 0; i--) svc.removeFromPlaylist(currentId, rows[i]);
+        } catch (Exception e) {
+            showError(e);
+        }
+    }
+
+    /** Re-render when a URI this playlist was waiting on gets its details. */
+    private void onEntitiesChanged() {
+        if (currentId == null || awaiting.isEmpty()) return;
+        for (String uri : awaiting) {
+            EntityRegistry.Entity e = EntityRegistry.get().find(uri);
+            if (e != null && e.title() != null && !e.title().isBlank()) { reloadAndRegroup(); return; }
+        }
     }
 
     /**
@@ -52,6 +90,12 @@ public class PlaylistView extends AbstractMusicListView {
     private void addDropped(PlayableRef ref, boolean expand, int index) {
         PlaylistService svc = ownerOf(currentId);
         if (svc == null || !svc.isEditable()) return;
+        // Remember what we know about the dropped entry so the playlist (and any later
+        // paste of the same URI) shows full details, not just the URI.
+        if (ref.getPlayUri() != null && ref.getName() != null && !ref.getName().equals(ref.getPlayUri())) {
+            EntityRegistry.get().registerTrack(ref.getPlayUri(), ref.getName(), ref.getArtist(), null, null,
+                ref.getDurationMs(), null, se.spacify.app.music.net.MusikUri.isrcOf(ref.getPlayUri()));
+        }
         try {
             if (expand && ref.isExpandable()) {
                 for (Playable child : ref.expansion()) svc.addToPlaylist(currentId, child);
@@ -86,6 +130,7 @@ public class PlaylistView extends AbstractMusicListView {
             column("number",   "#"),
             column("title",    "Title"),
             column("artist",   "Artist"),
+            column("album",    "Album"),
             column("duration", "Duration"),
             column("spacify:buy-stream", "Buy/Stream")
         );
@@ -144,14 +189,34 @@ public class PlaylistView extends AbstractMusicListView {
         Playlist pl = svc != null ? svc.getPlaylist(currentId) : null;
         if (pl == null) { setHeader("Playlist not found"); return; }
         setHeader(pl.getName());
+        awaiting.clear();
+        EntityRegistry reg = EntityRegistry.get();
         int n = 1;
         for (Playable item : pl.getItems()) {
+            // Full details for the row: what the row stores, topped up from the global
+            // entity registry (e.g. a bare musik: / YouTube URI pasted or dragged in).
+            String uri = item.getPlayUri();
+            EntityRegistry.Entity e = uri != null ? reg.describe(uri) : null;
+            boolean bare = item.getName() == null || item.getName().isBlank() || item.getName().equals(uri);
+            String title = !bare ? item.getName() : (e != null && e.title() != null ? e.title() : uri);
+            String artist = artistOf(item);
+            if (artist.isBlank() && e != null && e.artist() != null) artist = e.artist();
+            long dur = item.getDurationMs() > 0 ? item.getDurationMs() : (e != null ? e.durationMs() : 0);
+            if (title != null && title.equals(uri) && uri != null) {
+                awaiting.add(uri);
+                reg.resolveAsync(uri);
+            }
+            if (e != null && e.version() != null && !e.version().isBlank() && !bare
+                    && !title.toLowerCase().contains(e.version().toLowerCase())) {
+                title = title + " (" + e.version() + ")";
+            }
             items.add(item);
             addRow(row()
                 .set("number",   n++)
-                .set("title",    item.getName())
-                .set("artist",   artistOf(item))
-                .set("duration", fmtDuration(item.getDurationMs())));
+                .set("title",    title)
+                .set("artist",   artist)
+                .set("album",    e != null && e.release() != null ? e.release() : "")
+                .set("duration", fmtDuration(dur)));
         }
     }
 

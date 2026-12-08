@@ -43,13 +43,22 @@ public final class LibrarySearchProvider implements SearchProvider {
                     "spacify:library:release:" + r.getId(), getName()));
             }
             for (Recording rec : db.dao(Recording.class).queryBuilder().limit(LIMIT).where().like("title", like).query()) {
-                out.add(new SearchResult(EntityKind.RECORDING, rec.getName(),
-                    LibraryRepository.artistNamesForRecording(rec), releaseUri(db, rec), getName()));
+                String artist = LibraryRepository.artistNamesForRecording(rec);
+                out.add(SearchResult.song(EntityKind.RECORDING, rec.getName(), artist, releaseTitle(db, rec),
+                    null, rec.getIsrc(), rec.getDurationMs(), releaseUri(db, rec), rec.getPlayUri(), getName()));
             }
         } catch (Exception ignored) {
             // DB error → whatever we collected so far.
         }
         return out;
+    }
+
+    private static String releaseTitle(DatabaseManager db, Recording rec) {
+        try {
+            List<Track> tracks = db.dao(Track.class).queryForEq("recording_id", rec.getId());
+            if (!tracks.isEmpty() && tracks.get(0).getRelease() != null) return tracks.get(0).getRelease().getName();
+        } catch (Exception ignored) {}
+        return null;
     }
 
     /** Navigate a song to the album it appears on, when known. */

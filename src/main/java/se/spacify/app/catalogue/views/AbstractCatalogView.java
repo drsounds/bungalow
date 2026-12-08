@@ -1,5 +1,6 @@
 package se.spacify.app.catalogue.views;
 
+import se.spacify.cache.JsonCache;
 import se.spacify.navigation.ViewStack;
 import se.spacify.app.catalogue.service.MusicCatalogueService;
 import se.spacify.app.music.controls.MusicTable;
@@ -102,28 +103,57 @@ public abstract class AbstractCatalogView<T> extends AbstractMusicListView {
             setHeader("Catalogue unavailable");
             return;
         }
-        setHeader(loadingHeader(svc));
+        // Stale-while-revalidate: paint the previously cached result for this view
+        // immediately (no network — the cache-only pass answers from JSON on disk),
+        // then replace it when the fresh fetch lands.
+        boolean showedStale = false;
+        if (svc.supportsCachedBrowse()) {
+            try {
+                List<T> stale = JsonCache.cacheOnly(() -> {
+                    try { return fetch(svc); } catch (Exception ex) { return List.<T>of(); }
+                });
+                if (stale != null && !stale.isEmpty()) {
+                    fill(stale);
+                    showedStale = true;
+                }
+            } catch (RuntimeException ignored) {
+                // a bad cache entry just means no instant paint.
+            }
+        }
+        setHeader(showedStale ? refreshingHeader(svc) : loadingHeader(svc));
+        final boolean hadStale = showedStale;
         new SwingWorker<List<T>, Void>() {
             @Override protected List<T> doInBackground() {
-                try { return fetch(svc); } catch (Exception ex) { return List.of(); }
+                try { return fetch(svc); } catch (Exception ex) { return null; }
             }
 
             @Override protected void done() {
                 if (seq != requestSeq) return;   // a newer navigation/search superseded us
                 List<T> items;
-                try { items = get(); } catch (Exception ex) { items = List.of(); }
-                rows.clear();
-                musicTable.clear();
-                for (T it : items) {
-                    rows.add(it);
-                    addRow(toRow(it));
+                try { items = get(); } catch (Exception ex) { items = null; }
+                if (items == null) {
+                    // Fetch failed: keep whatever stale rows are showing.
+                    if (hadStale) setHeader(resultHeader(svc, rows.size()));
+                    else setHeader(emptyHeader(svc));
+                    return;
                 }
+                fill(items);
                 setHeader(items.isEmpty() ? emptyHeader(svc) : resultHeader(svc, items.size()));
                 // The managed Buy/Stream and library-toggle columns re-size themselves
                 // when the model changes (MusicTable's TableModelListener), so these
                 // async rows are covered without an explicit refresh() here.
             }
         }.execute();
+    }
+
+    /** Replace the table contents with {@code items}. */
+    private void fill(List<T> items) {
+        rows.clear();
+        musicTable.clear();
+        for (T it : items) {
+            rows.add(it);
+            addRow(toRow(it));
+        }
     }
 
     /** Fetch the rows; runs off the EDT, so blocking network I/O belongs here. */
@@ -135,6 +165,7 @@ public abstract class AbstractCatalogView<T> extends AbstractMusicListView {
     // ── Header text (overridable per view) ──────────────────────────────────────
 
     protected String loadingHeader(MusicCatalogueService svc) { return svc.getName() + " — loading…"; }
+    protected String refreshingHeader(MusicCatalogueService svc) { return svc.getName() + " — refreshing…"; }
     protected String emptyHeader(MusicCatalogueService svc)   { return svc.getName() + " — no results"; }
     protected String resultHeader(MusicCatalogueService svc, int count) { return svc.getName(); }
 

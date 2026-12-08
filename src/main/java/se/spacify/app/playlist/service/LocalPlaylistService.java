@@ -3,6 +3,7 @@ package se.spacify.app.playlist.service;
 import com.j256.ormlite.dao.Dao;
 import se.spacify.aspect.Aspect;
 import se.spacify.aspect.AspectManager;
+import se.spacify.cache.EntityRegistry;
 import se.spacify.db.DatabaseManager;
 import se.spacify.db.LibraryRepository;
 import se.spacify.app.music.model.Playable;
@@ -105,9 +106,22 @@ public class LocalPlaylistService implements PlaylistService {
         if (item == null) return;
         try {
             PlaylistRow row = new PlaylistRow(pl, rowsOf(pl).size(), item.getPlayUri());
-            row.setName(item.getName());
-            row.setDurationMs(item.getDurationMs());
-            row.setArtist(artistOf(item));
+            String name = item.getName();
+            String artist = artistOf(item);
+            long duration = item.getDurationMs();
+            // A bare URI (pasted/dropped with no metadata): look it up in the global
+            // entity registry so the row is stored with its full details.
+            if (name == null || name.isBlank() || name.equals(item.getPlayUri())) {
+                EntityRegistry.Entity e = EntityRegistry.get().describe(item.getPlayUri());
+                if (e != null) {
+                    if (e.title() != null && !e.title().isBlank()) name = e.title();
+                    if ((artist == null || artist.isBlank()) && e.artist() != null) artist = e.artist();
+                    if (duration <= 0) duration = e.durationMs();
+                }
+            }
+            row.setName(name);
+            row.setDurationMs(duration);
+            row.setArtist(artist);
             row.setKind(kindOf(item, kind));
             rowDao().create(row);
             PlaylistEvents.fireChanged();

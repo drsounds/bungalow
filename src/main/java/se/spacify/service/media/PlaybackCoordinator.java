@@ -138,7 +138,7 @@ public final class PlaybackCoordinator {
             return playByMetadata(req.title(), req.artist());
         }
         // YouTube URIs must play on the YouTube service, not the first media one.
-        if (uri.startsWith("spacify:youtube:")) {
+        if (se.spacify.app.youtube.YouTubeUris.isYouTube(uri)) {
             MusicService yt = findService("se.spacify.app.youtube");
             if (yt != null) {
                 setActiveService(yt);
@@ -189,6 +189,10 @@ public final class PlaybackCoordinator {
         if (!forceChooser) {
             MusicServiceTrack saved = ResolutionStore.find(req);
             if (saved != null && playSaved(saved)) return;
+            // A concrete service-specific link (e.g. a regular YouTube URL dragged into
+            // a playlist) already names its target: play it, nothing to choose between.
+            if (se.spacify.app.youtube.YouTubeUris.isYouTube(req.fallbackUri())
+                    && playUri(req.fallbackUri())) return;
         }
         gatherAndChoose(req);
     }

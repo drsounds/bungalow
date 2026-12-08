@@ -7,6 +7,9 @@ import com.google.gson.JsonParser;
 
 import se.spacify.aspect.Aspect;
 import se.spacify.aspect.AspectManager;
+import se.spacify.cache.EntityRegistry;
+import se.spacify.cache.JsonCache;
+import se.spacify.app.music.net.MusikUri;
 import se.spacify.app.music.model.Artist;
 import se.spacify.app.music.model.Recording;
 import se.spacify.app.music.model.MusicRelease;
@@ -65,6 +68,7 @@ public class MusicBrainzService implements MusicCatalogueService {
 
     @Override public String getId()   { return "se.spacify.app.musicbrainz"; }
     @Override public String getName() { return "MusicBrainz"; }
+    @Override public boolean supportsCachedBrowse() { return true; }
 
     // ── Search ──────────────────────────────────────────────────────────────────
 
@@ -176,6 +180,7 @@ public class MusicBrainzService implements MusicCatalogueService {
         r.setReleaseDate(str(o, "date"));
         String barcode = str(o, "barcode");
         if (!isBlank(barcode)) r.setUpc(barcode);
+        registerRelease(r, artistCredit(o));
         return r;
     }
 
@@ -187,6 +192,13 @@ public class MusicBrainzService implements MusicCatalogueService {
         JsonArray isrcs = o.has("isrcs") && o.get("isrcs").isJsonArray() ? o.getAsJsonArray("isrcs") : new JsonArray();
         if (!isrcs.isEmpty()) rec.setIsrc(isrcs.get(0).getAsString());
         rec.setArtistNames(artistCredit(o));
+        // Search results list the releases a recording appears on; the first is a
+        // good "album" hint, and MusicBrainz's disambiguation ("live", "remix", …)
+        // doubles as the version.
+        String release = null;
+        JsonArray releases = array(o, "releases");
+        if (!releases.isEmpty() && releases.get(0).isJsonObject()) release = str(releases.get(0).getAsJsonObject(), "title");
+        registerRecording(rec, release, str(o, "disambiguation"));
         return rec;
     }
 
@@ -210,8 +222,30 @@ public class MusicBrainzService implements MusicCatalogueService {
         Artist a = new Artist(str(o, "name"));
         a.setMbid(str(o, "id"));
         JsonArray isnis = o.has("isnis") && o.get("isnis").isJsonArray() ? o.getAsJsonArray("isnis") : new JsonArray();
-        if (!isnis.isEmpty()) a.setIsni(isnis.get(0).getAsString());
+        if (!isnis.isEmpty()) {
+            a.setIsni(isnis.get(0).getAsString());
+            EntityRegistry.get().register(new EntityRegistry.Entity(MusikUri.isni(a.getIsni()).toString(),
+                "artist", a.getName(), a.getName(), null, null, 0, "MusicBrainz", null));
+        }
         return a;
+    }
+
+    // ── Entity registry ─────────────────────────────────────────────────────────
+
+    private static void registerRecording(Recording rec, String release, String version) {
+        String uri = EntityRegistry.uriOf(rec);
+        if (uri == null) return;
+        EntityRegistry.get().registerTrack(uri, rec.getName(), rec.getArtistNames(), release,
+            isBlank(version) ? null : version, rec.getDurationMs(), "MusicBrainz", rec.getIsrc());
+    }
+
+    private static void registerRelease(MusicRelease r, String artist) {
+        String uri = null;
+        if (!isBlank(r.getUpc())) uri = MusikUri.upc(r.getUpc()).toString();
+        else if (!isBlank(artist) && !isBlank(r.getName())) uri = MusikUri.release(artist, r.getName()).toString();
+        if (uri == null) return;
+        EntityRegistry.get().register(new EntityRegistry.Entity(uri, "release", r.getName(), artist,
+            r.getName(), null, 0, "MusicBrainz", null));
     }
 
     // ── HTTP ──────────────────────────────────────────────────────────────────
@@ -223,6 +257,14 @@ public class MusicBrainzService implements MusicCatalogueService {
      */
     private JsonObject get(String path) {
         String url = BASE + path + (path.indexOf('?') >= 0 ? "&" : "?") + "fmt=json";
+        String cacheKey = "musicbrainz:" + path;
+        JsonCache cache = JsonCache.get();
+        // Cache-only pass (a view painting its previous result instantly): answer
+        // from the cache, never the network.
+        if (JsonCache.isCacheOnly()) {
+            JsonElement cached = cache.data(cacheKey);
+            return cached != null && cached.isJsonObject() ? cached.getAsJsonObject() : null;
+        }
         try {
             throttle();
             HttpRequest req = HttpRequest.newBuilder(URI.create(url))
@@ -232,12 +274,20 @@ public class MusicBrainzService implements MusicCatalogueService {
                 .GET()
                 .build();
             HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (resp.statusCode() != 200) return null;
+            if (resp.statusCode() != 200) return staleOrNull(cache, cacheKey);
             JsonElement parsed = JsonParser.parseString(resp.body());
-            return parsed.isJsonObject() ? parsed.getAsJsonObject() : null;
+            if (!parsed.isJsonObject()) return null;
+            cache.put(cacheKey, parsed);
+            return parsed.getAsJsonObject();
         } catch (Exception e) {
-            return null;
+            return staleOrNull(cache, cacheKey);
         }
+    }
+
+    /** On a network/status failure fall back to the last good response, if any. */
+    private static JsonObject staleOrNull(JsonCache cache, String key) {
+        JsonElement cached = cache.data(key);
+        return cached != null && cached.isJsonObject() ? cached.getAsJsonObject() : null;
     }
 
     /** Block until at least {@link #MIN_REQUEST_INTERVAL_MS} has passed since the last request. */

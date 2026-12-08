@@ -10,6 +10,8 @@ import se.spacify.aspect.AspectManager;
 import se.spacify.db.LibraryRepository;
 import se.spacify.app.music.model.Artist;
 import se.spacify.app.music.model.MusicRelease;
+import se.spacify.app.music.model.Recording;
+import se.spacify.cache.EntityRegistry;
 import se.spacify.app.catalogue.service.MusicCatalogueService;
 import se.spacify.search.EntityKind;
 import se.spacify.search.SearchProvider;
@@ -48,6 +50,16 @@ public final class CatalogueSearchProvider implements SearchProvider {
                     out.add(new SearchResult(EntityKind.RELEASE, r.getName(),
                         LibraryRepository.artistNamesForRelease(r),
                         "spacify:catalog:" + svc.getId() + ":recordings?release=" + enc(r.getMbid()), svc.getName()));
+                }
+                n = 0;
+                for (Recording rec : svc.searchRecordings(query)) {
+                    if (n++ >= LIMIT) break;
+                    String uri = EntityRegistry.uriOf(rec);
+                    if (uri == null) continue;
+                    EntityRegistry.Entity known = EntityRegistry.get().find(uri);
+                    out.add(SearchResult.song(EntityKind.RECORDING, rec.getName(), rec.getArtistNames(),
+                        known != null ? known.release() : null, known != null ? known.version() : null,
+                        rec.getIsrc(), rec.getDurationMs(), uri, uri, svc.getName()));
                 }
             } catch (Exception ignored) {
                 // a catalogue failing shouldn't sink the others.

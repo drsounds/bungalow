@@ -85,7 +85,7 @@ public class YouTubeMusicService implements MusicService {
         String query = (artist == null || artist.isBlank()) ? title : title + " " + artist;
         java.util.List<Candidate> out = new java.util.ArrayList<>();
         for (YouTubeSearch.Result r : YouTubeSearch.search(query, apiKey())) {
-            out.add(new Candidate("spacify:youtube:" + r.videoId(), r.title(), artist, false));
+            out.add(new Candidate(YouTubeUris.watchUrl(r.videoId()), r.title(), artist, false));
         }
         return out;
     }
@@ -109,10 +109,13 @@ public class YouTubeMusicService implements MusicService {
     @Override
     public void loadUri(String uri) {
         if (uri == null) return;
-        if (uri.startsWith("spacify:youtube:")) {
-            // Treat the remainder as a search query (or a video id YouTube resolves).
+        // A regular YouTube link (or the legacy spacify:youtube: form): play the
+        // video it names, or — for a legacy query URI — the first search hit.
+        String id = YouTubeUris.videoIdOf(uri);
+        String target = id != null ? id : YouTubeUris.legacyQuery(uri);
+        if (target != null) {
             setState(PlaybackState.LOADING);
-            player().loadAndPlay(uri.substring("spacify:youtube:".length()));
+            player().loadAndPlay(target);
         }
     }
 

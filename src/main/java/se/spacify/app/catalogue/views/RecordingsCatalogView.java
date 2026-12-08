@@ -55,7 +55,7 @@ public class RecordingsCatalogView extends AbstractCatalogView<Recording> {
         Recording r = rows.get(row);
         // Transient catalogue recording — no local Track; keyed by ISRC/URI.
         String artist = r.getArtistNames() != null ? r.getArtistNames() : "";
-        return new PlayRequest(null, r.getIsrc(), r.getName(), artist, r.getPlayUri(), r.getDurationMs());
+        return new PlayRequest(null, r.getIsrc(), r.getName(), artist, se.spacify.cache.EntityRegistry.uriOf(r), r.getDurationMs());
     }
 
     // ── Library-membership toggle (the shared ✓/＋ column) ───────────────────────

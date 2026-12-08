@@ -39,4 +39,12 @@ public interface MusicCatalogueService extends Service {
     default List<Recording> browseRecordingsByRelease(String releaseId, int offset, int limit) {
         return List.of();
     }
+
+    /**
+     * Whether this catalogue caches its responses so that, inside
+     * {@link se.spacify.cache.JsonCache#cacheOnly}, its search/browse calls answer
+     * from the cache without any network I/O. Views use that to show the previous
+     * (stale) result instantly while the fresh one loads. Defaults to false.
+     */
+    default boolean supportsCachedBrowse() { return false; }
 }

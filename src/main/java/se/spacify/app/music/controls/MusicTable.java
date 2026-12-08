@@ -178,6 +178,18 @@ public class MusicTable extends JPanel {
 		void add(PlayableRef ref, boolean expand, int index);
 	}
 
+	/** Notified when entries are pasted (clipboard) into this table. */
+	public interface PasteHandler {
+		/** Insert {@code refs} so the first lands at {@code index} (0..rowCount). */
+		void paste(List<PlayableRef> refs, int index);
+	}
+
+	/** Notified when the selected rows are cut (copied to the clipboard, then removed). */
+	public interface CutHandler {
+		/** Remove the given model rows (ascending order). */
+		void cut(int[] rows);
+	}
+
 	/**
 	 * The cross-view drag payload: a {@link PlayableRef} plus whether the expand
 	 * modifier was held at drag start. Exposed (with {@link #PLAYABLE_REF_FLAVOR})
@@ -218,10 +230,13 @@ public class MusicTable extends JPanel {
 	private ReorderHandler reorderHandler;
 	/** Notified when a ref from another list is dropped here; null disables adding. */
 	private AddHandler addHandler;
+	/** Notified when entries are pasted from the clipboard; null disables paste. */
+	private PasteHandler pasteHandler;
+	/** Notified when rows are cut; null disables cut. */
+	private CutHandler cutHandler;
 	/** Whether the expand modifier (Alt) was down at the last mouse press (drag start). */
 	private boolean lastPressExpand;
-	private static final DataFlavor ROW_INDEX_FLAVOR =
-		new DataFlavor(Integer.class, "application/x-spacify-row-index");
+	private static final DataFlavor ROW_INDEX_FLAVOR = PlayableTransfer.ROW_INDEX_FLAVOR;
 
 	/**
 	 * @param viewStack          used to navigate to a store when "Buy" is chosen
@@ -344,6 +359,7 @@ public class MusicTable extends JPanel {
 		// setReorderHandler / setAddHandler.
 		jtable.setDragEnabled(true);
 		jtable.setTransferHandler(new MusicTableTransferHandler());
+		installClipboardActions();
 
 		updateColors();
 		ThemeManager.addChangeListener(this::updateColors);
@@ -423,6 +439,33 @@ public class MusicTable extends JPanel {
 		this.addHandler = handler;
 		if (handler != null) jtable.setDropMode(DropMode.INSERT_ROWS);
 	}
+
+	/**
+	 * Enable pasting entries (our own copied rows, or URIs on the clipboard as text)
+	 * into this table via Ctrl+V / the context menu; {@code null} disables.
+	 */
+	public void setPasteHandler(PasteHandler handler) {
+		this.pasteHandler = handler;
+		updateClipboardActionState();
+	}
+
+	/**
+	 * Enable cutting rows (Ctrl+X / context menu): they are copied to the clipboard as
+	 * URIs and then handed to {@code handler} to be removed; {@code null} disables.
+	 */
+	public void setCutHandler(CutHandler handler) {
+		this.cutHandler = handler;
+		updateClipboardActionState();
+	}
+
+	/** Allow selecting several rows at once (for multi-row drag, copy and cut). */
+	public void setMultiSelect(boolean multi) {
+		jtable.setSelectionMode(multi ? ListSelectionModel.MULTIPLE_INTERVAL_SELECTION
+			: ListSelectionModel.SINGLE_SELECTION);
+	}
+
+	/** The selected model rows, ascending. */
+	public int[] getSelectedRows() { return jtable.getSelectedRows(); }
 
 	/**
 	 * Re-sync the managed columns (and the grouped view) with the current model
@@ -524,17 +567,44 @@ public class MusicTable extends JPanel {
 		if (!e.isPopupTrigger())
 			return;
 		int row = jtable.rowAtPoint(e.getPoint());
-		if (row < 0)
-			return;
-		jtable.setRowSelectionInterval(row, row);
-		PlayRequest req = source.playRequestAt(row);
-		if (req == null)
-			return;
+		if (row >= 0 && !jtable.isRowSelected(row))
+			jtable.setRowSelectionInterval(row, row);
+		PlayRequest req = row >= 0 ? source.playRequestAt(row) : null;
+		boolean anySelected = jtable.getSelectedRowCount() > 0;
 		JPopupMenu menu = new JPopupMenu();
-		JMenuItem playWith = new JMenuItem("Play with…");
-		playWith.addActionListener(a -> PlaybackCoordinator.resolveAndPlay(req, true));
-		menu.add(playWith);
+		if (req != null) {
+			JMenuItem playWith = new JMenuItem("Play with…");
+			playWith.addActionListener(a -> PlaybackCoordinator.resolveAndPlay(req, true));
+			menu.add(playWith);
+		}
+		boolean clip = cutHandler != null || pasteHandler != null || anySelected;
+		if (clip && menu.getComponentCount() > 0)
+			menu.addSeparator();
+		if (cutHandler != null) {
+			JMenuItem cut = new JMenuItem(cutAction);
+			cut.setEnabled(anySelected);
+			menu.add(cut);
+		}
+		if (anySelected) {
+			JMenuItem copy = new JMenuItem(copyAction);
+			menu.add(copy);
+		}
+		if (pasteHandler != null) {
+			JMenuItem paste = new JMenuItem(pasteAction);
+			paste.setEnabled(PlayableTransfer.canRead(clipboardContents()));
+			menu.add(paste);
+		}
+		if (menu.getComponentCount() == 0)
+			return;
 		menu.show(e.getComponent(), e.getX(), e.getY());
+	}
+
+	private static Transferable clipboardContents() {
+		try {
+			return java.awt.Toolkit.getDefaultToolkit().getSystemClipboard().getContents(null);
+		} catch (IllegalStateException e) {
+			return null;
+		}
 	}
 
 	// ── Library-membership toggle (✓/＋) ──────────────────────────────────────────
@@ -661,10 +731,11 @@ public class MusicTable extends JPanel {
 	// ── Row drag-and-drop: export refs, import reorders / adds ───────────────────
 
 	/**
-	 * Exports the dragged row as a {@link PlaylistDrag} (for dropping into a
-	 * playlist) and, when reorder is enabled, the row index too; on import, a
-	 * within-table drag (carrying a row index, reorder enabled) reorders, while any
-	 * other ref drop is added via {@link #addHandler}.
+	 * Exports the selected rows as a {@link PlayableTransfer.PlayableTransferable}
+	 * (for dropping into a playlist, or as URI text) and, when reorder is enabled, the
+	 * row index too; on import, a within-table drag (carrying a row index, reorder
+	 * enabled) reorders, while any other drop carrying entries — our own, or URIs as
+	 * text from another application — is added via {@link #addHandler}.
 	 */
 	private final class MusicTableTransferHandler extends TransferHandler {
 		private static final long serialVersionUID = 1L;
@@ -672,21 +743,14 @@ public class MusicTable extends JPanel {
 		@Override public int getSourceActions(JComponent c) { return COPY_OR_MOVE; }
 
 		@Override protected Transferable createTransferable(JComponent c) {
-			int row = jtable.getSelectedRow();
-			if (row < 0) return null;
-			PlayableRef ref = source.dragItemAt(row);
-			// Only carry a row index when this table can reorder itself.
-			Integer rowIndex = reorderHandler != null ? row : null;
-			if (ref == null && rowIndex == null) return null;
-			PlaylistDrag drag = ref != null ? new PlaylistDrag(ref, lastPressExpand) : null;
-			return new MusicTransferable(drag, rowIndex);
+			return selectionTransferable(reorderHandler != null);
 		}
 
 		@Override public boolean canImport(TransferSupport support) {
 			if (!support.isDrop()) return false;
 			if (reorderHandler != null && !grouped && support.isDataFlavorSupported(ROW_INDEX_FLAVOR))
 				return true;
-			return addHandler != null && support.isDataFlavorSupported(PLAYABLE_REF_FLAVOR);
+			return addHandler != null && PlayableTransfer.canRead(support.getTransferable());
 		}
 
 		@Override public boolean importData(TransferSupport support) {
@@ -694,7 +758,7 @@ public class MusicTable extends JPanel {
 			int insert = ((JTable.DropLocation) support.getDropLocation()).getRow(); // 0..rowCount
 			try {
 				// A drag from this same table (row index present, reorder on) reorders;
-				// anything else carrying a ref is an add from another list.
+				// anything else carrying entries is an add from another list or app.
 				if (reorderHandler != null && !grouped
 						&& support.isDataFlavorSupported(ROW_INDEX_FLAVOR)) {
 					int from = (Integer) support.getTransferable().getTransferData(ROW_INDEX_FLAVOR);
@@ -703,11 +767,15 @@ public class MusicTable extends JPanel {
 					reorderHandler.reorder(from, to);
 					return true;
 				}
-				if (addHandler != null && support.isDataFlavorSupported(PLAYABLE_REF_FLAVOR)) {
-					PlaylistDrag drag = (PlaylistDrag) support.getTransferable()
-							.getTransferData(PLAYABLE_REF_FLAVOR);
-					if (drag == null || drag.ref() == null) return false;
-					addHandler.add(drag.ref(), drag.expand(), insert);
+				if (addHandler != null) {
+					List<PlayableRef> refs = PlayableTransfer.read(support.getTransferable());
+					if (refs.isEmpty()) return false;
+					boolean expand = false;
+					if (support.isDataFlavorSupported(PLAYABLE_REF_FLAVOR)) {
+						PlaylistDrag drag = (PlaylistDrag) support.getTransferable().getTransferData(PLAYABLE_REF_FLAVOR);
+						expand = drag != null && drag.expand();
+					}
+					for (int i = 0; i < refs.size(); i++) addHandler.add(refs.get(i), expand, insert + i);
 					return true;
 				}
 			} catch (Exception e) {
@@ -717,22 +785,96 @@ public class MusicTable extends JPanel {
 		}
 	}
 
-	/** Carries the cross-view ref payload and, for within-table reorders, the row index. */
-	private record MusicTransferable(PlaylistDrag drag, Integer rowIndex) implements Transferable {
-		@Override public DataFlavor[] getTransferDataFlavors() {
-			List<DataFlavor> flavors = new ArrayList<>(2);
-			if (drag != null)     flavors.add(PLAYABLE_REF_FLAVOR);
-			if (rowIndex != null) flavors.add(ROW_INDEX_FLAVOR);
-			return flavors.toArray(new DataFlavor[0]);
+	/** The selected rows as a transferable, or null if nothing transferable is selected. */
+	private Transferable selectionTransferable(boolean withRowIndex) {
+		int[] rows = jtable.getSelectedRows();
+		if (rows.length == 0) return null;
+		List<PlayableRef> refs = new ArrayList<>(rows.length);
+		for (int row : rows) {
+			PlayableRef ref = source.dragItemAt(row);
+			if (ref != null) refs.add(ref);
 		}
-		@Override public boolean isDataFlavorSupported(DataFlavor f) {
-			return (drag != null && PLAYABLE_REF_FLAVOR.equals(f))
-				|| (rowIndex != null && ROW_INDEX_FLAVOR.equals(f));
+		// Only carry a row index when this table can reorder itself.
+		Integer rowIndex = withRowIndex ? rows[0] : null;
+		if (refs.isEmpty() && rowIndex == null) return null;
+		return new PlayableTransfer.PlayableTransferable(refs, lastPressExpand, rowIndex);
+	}
+
+	// ── Clipboard: cut / copy / paste (shortcuts and context menu) ───────────────
+
+	private Action copyAction;
+	private Action cutAction;
+	private Action pasteAction;
+
+	/** Wire Ctrl/Cmd+X, C, V (plus the classic Ctrl+Insert / Shift+Delete / Shift+Insert). */
+	private void installClipboardActions() {
+		copyAction = new AbstractAction("Copy") {
+			private static final long serialVersionUID = 1L;
+			@Override public void actionPerformed(java.awt.event.ActionEvent e) { copySelection(); }
+		};
+		cutAction = new AbstractAction("Cut") {
+			private static final long serialVersionUID = 1L;
+			@Override public void actionPerformed(java.awt.event.ActionEvent e) { cutSelection(); }
+		};
+		pasteAction = new AbstractAction("Paste") {
+			private static final long serialVersionUID = 1L;
+			@Override public void actionPerformed(java.awt.event.ActionEvent e) { pasteFromClipboard(); }
+		};
+		ActionMap am = jtable.getActionMap();
+		am.put("copy", copyAction);
+		am.put("cut", cutAction);
+		am.put("paste", pasteAction);
+		InputMap im = jtable.getInputMap(JComponent.WHEN_FOCUSED);
+		int mod = java.awt.Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
+		im.put(KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_C, mod), "copy");
+		im.put(KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_X, mod), "cut");
+		im.put(KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_V, mod), "paste");
+		im.put(KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_INSERT, java.awt.event.InputEvent.CTRL_DOWN_MASK), "copy");
+		im.put(KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_DELETE, java.awt.event.InputEvent.SHIFT_DOWN_MASK), "cut");
+		im.put(KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_INSERT, java.awt.event.InputEvent.SHIFT_DOWN_MASK), "paste");
+		copyAction.putValue(Action.ACCELERATOR_KEY, KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_C, mod));
+		cutAction.putValue(Action.ACCELERATOR_KEY, KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_X, mod));
+		pasteAction.putValue(Action.ACCELERATOR_KEY, KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_V, mod));
+		updateClipboardActionState();
+	}
+
+	private void updateClipboardActionState() {
+		if (cutAction != null) cutAction.setEnabled(cutHandler != null);
+		if (pasteAction != null) pasteAction.setEnabled(pasteHandler != null);
+	}
+
+	/** Copy the selected rows to the system clipboard (as URIs and rich refs). */
+	private void copySelection() {
+		Transferable t = selectionTransferable(false);
+		if (t == null || !t.isDataFlavorSupported(PlayableTransfer.REFS_FLAVOR)) return;
+		try {
+			java.awt.Toolkit.getDefaultToolkit().getSystemClipboard().setContents(t, null);
+		} catch (IllegalStateException ignored) {
+			// clipboard busy
 		}
-		@Override public Object getTransferData(DataFlavor f) {
-			if (PLAYABLE_REF_FLAVOR.equals(f)) return drag;
-			if (ROW_INDEX_FLAVOR.equals(f))    return rowIndex;
-			return null;
+	}
+
+	/** Copy the selected rows, then ask the view to remove them. */
+	private void cutSelection() {
+		if (cutHandler == null) return;
+		int[] rows = jtable.getSelectedRows();
+		if (rows.length == 0) return;
+		copySelection();
+		cutHandler.cut(rows);
+	}
+
+	/** Paste clipboard entries after the selected row (or at the end). */
+	private void pasteFromClipboard() {
+		if (pasteHandler == null) return;
+		try {
+			Transferable t = java.awt.Toolkit.getDefaultToolkit().getSystemClipboard().getContents(null);
+			List<PlayableRef> refs = PlayableTransfer.read(t);
+			if (refs.isEmpty()) return;
+			int[] sel = jtable.getSelectedRows();
+			int index = sel.length > 0 ? sel[sel.length - 1] + 1 : model.getRowCount();
+			pasteHandler.paste(refs, index);
+		} catch (IllegalStateException ignored) {
+			// clipboard busy
 		}
 	}
 
