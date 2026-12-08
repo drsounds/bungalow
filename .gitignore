@@ -10,6 +10,7 @@ target/
 
 *.jar
 
+<<<<<<< HEAD
 # Jekyll (docs/)
 docs/_site/
 docs/.sass-cache/
@@ -18,3 +19,9 @@ docs/.jekyll-metadata
 docs/vendor/
 Gemfile.lock
 /bin/
+=======
+# Docusaurus
+node_modules/
+.docusaurus/
+build/
+>>>>>>> dad6674fdc38324ccb2e727796a41b4046ca7594
