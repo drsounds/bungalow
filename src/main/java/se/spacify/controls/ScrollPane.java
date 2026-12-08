@@ -4,9 +4,13 @@ import javax.swing.JScrollPane;
 
 public class ScrollPane extends Control<JScrollPane> {
 	public ScrollPane() {
-		super();
+		this.component = new JScrollPane();
 	}
-	public ScrollPane(Control<?> parent) {
-		super(parent);
+
+	/** Wraps {@code content}'s component as the scroll pane's viewport view. */
+	public ScrollPane(Control<?> content) {
+		this.component = new JScrollPane(content.getComponent());
+		children.add(content);
+		content.setParent(this);
 	}
 }

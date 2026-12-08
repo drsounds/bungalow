@@ -14,6 +14,7 @@ import se.spacify.app.music.model.Playable;
 import se.spacify.app.music.model.PlayableRef;
 import se.spacify.app.playlist.service.PlaylistService;
 import se.spacify.navigation.SidebarNode;
+import se.spacify.service.media.PlaybackCoordinator;
 import se.spacify.ui.theme.ThemeManager;
 import se.spacify.controls.Panel;
 import javax.swing.*;
@@ -192,6 +193,10 @@ public class LeftLibraryMenu extends Panel implements NavigationListener {
         bottomToolbar.add(addToLibraryMenuButton);
 
         viewStack.addNavigationListener(this);
+
+        setActivePlayer(PlaybackCoordinator.getActiveService());
+        PlaybackCoordinator.addActiveServiceListener(ms ->
+            SwingUtilities.invokeLater(() -> setActivePlayer(ms)));
 
         updateColors();
         ThemeManager.addChangeListener(this::updateColors);

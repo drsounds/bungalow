@@ -6,8 +6,6 @@ import se.spacify.controls.ToolBar;
 import se.spacify.controls.ScrollPane;
 import se.spacify.controls.Label;
 import se.spacify.navigation.ViewStack;
-import se.spacify.app.media.service.MediaService;
-import se.spacify.app.media.service.MediaServicePlayerComponent;
 import se.spacify.service.media.PlaybackCoordinator;
 import se.spacify.service.media.PlayQueue;
 import se.spacify.service.media.PlayQueueItem;
@@ -37,9 +35,6 @@ public class NowPlayingPanel extends Panel {
     private final Label            emptyLabel;
 	private ToolBar topToolbar;
 	private ToolBar bottomToolbar;
-	/** Hosts the active Service's player surface, if any, at the bottom of the panel. */
-	private final Panel playerHost = new Panel(new BorderLayout());
-	private MediaServicePlayerComponent currentPlayer;
 
     public NowPlayingPanel(ViewStack viewStack) {
         getComponent().setLayout(new BorderLayout(0, 0));
@@ -108,15 +103,9 @@ public class NowPlayingPanel extends Panel {
         bottomToolbar.getComponent().setBackground(ThemeManager.getTintColor());
         bottomToolbar.getComponent().add(new JButton("Sync"));
 
-        // The active media Service's player surface sits below the queue and above
-        // the toolbar; it's part of this sticky panel, so navigation never hides it.
-        playerHost.getComponent().setOpaque(false);
-        playerHost.setVisible(false);
-
         Panel south = new Panel();
         south.getComponent().setOpaque(false);
         south.getComponent().setLayout(new BoxLayout(south.getComponent(), BoxLayout.PAGE_AXIS));
-        south.add(playerHost);
         south.add(bottomToolbar);
         add(south, BorderLayout.SOUTH);
 
@@ -124,21 +113,12 @@ public class NowPlayingPanel extends Panel {
 
         updateColors();
         refresh();
-        setActivePlayer(PlaybackCoordinator.getActiveService());
 
         PlayQueue.getInstance().addChangeListener(() ->
             SwingUtilities.invokeLater(this::refresh));
         ThemeManager.addChangeListener(() -> { updateColors(); refresh(); });
-        // Swap in the player surface of whichever Service is handling the current play.
-        PlaybackCoordinator.addActiveServiceListener(ms ->
-            SwingUtilities.invokeLater(() -> setActivePlayer(ms)));
     }
 
-    /**
-     * Show {@code Service}'s player component (if it has one) in the bottom host,
-     * replacing any previous one. Components get {@code onDeactivated}/
-     * {@code onActivated} callbacks around the swap.
-     */
     /** Right-click a queue entry to re-pick which Service plays it ("Play with…"). */
     private void maybeShowQueueMenu(MouseEvent e) {
         if (!e.isPopupTrigger()) return;
@@ -154,24 +134,6 @@ public class NowPlayingPanel extends Panel {
         playWith.addActionListener(a -> PlaybackCoordinator.resolveAndPlay(req, true));
         menu.add(playWith);
         menu.show(e.getComponent(), e.getX(), e.getY());
-    }
-
-    private void setActivePlayer(MediaService Service) {
-        MediaServicePlayerComponent next = Service != null ? Service.getPlayerComponent() : null;
-        if (next == currentPlayer) return;
-
-        if (currentPlayer != null) {
-        	currentPlayer.onDeactivated();
-            playerHost.getComponent().remove(currentPlayer.getComponent());
-        }
-        currentPlayer = next;
-        if (currentPlayer != null) {
-            playerHost.getComponent().add(currentPlayer.getComponent(), BorderLayout.CENTER);
-            currentPlayer.onActivated();
-        }
-        playerHost.setVisible(currentPlayer != null);
-        playerHost.revalidate();
-        playerHost.repaint();
     }
 
     /** Rebuild the table rows from the current queue and keep the selection on the playing row. */
